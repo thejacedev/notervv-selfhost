@@ -1,0 +1,19 @@
+{
+  "name": "notervv-selfhost",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node server/start.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "tsc --noEmit",
+    "vault": "node client/cli.mjs"
+  },
+  "devDependencies": {
+    "railway": "3.26.0",
+    "typescript": "6.0.3"
+  }
+}

@@ -1,0 +1,22 @@
+services:
+  notervv:
+    build: .
+    restart: unless-stopped
+    environment:
+      DEVICE_HASHES: ${DEVICE_HASHES:?Set DEVICE_HASHES first}
+      MAX_STORAGE_BYTES: ${MAX_STORAGE_BYTES:-750000000}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - vault-data:/data
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  vault-data:

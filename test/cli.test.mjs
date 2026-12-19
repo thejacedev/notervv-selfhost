@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { once } from 'node:events';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { join } from 'node:path';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createService, settings } from '../server/http.mjs';
+import { sha256 } from '../client/node.mjs';
+
+test('documented command-line flow joins two folders and recovers an old revision separately', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'nv-cli-'));
+  const env = { XDG_STATE_HOME: join(root, 'state') };
+  const cli = async (...args) => (await promisify(execFile)(process.execPath, ['client/cli.mjs', ...args], { env })).stdout;
+  const device = await cli('device');
+  env.DEVICE_TOKEN = device.match(/nd1_[0-9a-f]{64}/)[0];
+  env.VAULT_KEY = (await cli('key')).trim();
+  const hash = sha256(env.DEVICE_TOKEN);
+  assert.ok(device.includes(hash));
+  const server = createService({ ...settings({ DEVICE_HASHES: hash }), filename: ':memory:' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    await new Promise(done => server.close(done));
+    rmSync(root, { recursive: true, force: true });
+  });
+  env.SYNC_URL = 'http://127.0.0.1:' + server.address().port;
+  const first = join(root, 'first');
+  const second = join(root, 'second');
+  mkdirSync(first);
+  mkdirSync(second);
+  writeFileSync(join(first, 'test.md'), 'original');
+  await cli('init', first);
+  await cli('sync', second);
+  assert.equal(readFileSync(join(second, 'test.md'), 'utf8'), 'original');
+  writeFileSync(join(second, 'test.md'), 'changed');
+  await cli('sync', second);
+  await cli('sync', first);
+  assert.equal(readFileSync(join(first, 'test.md'), 'utf8'), 'changed');
+  assert.match(await cli('history'), /^3 /);
+  const dest = join(root, 'recovery');
+  await cli('checkout', '2', dest);
+  assert.equal(readFileSync(join(dest, 'test.md'), 'utf8'), 'original');
+  await assert.rejects(cli('checkout', '2', first));
+  assert.equal(readFileSync(join(first, 'test.md'), 'utf8'), 'changed');
+});

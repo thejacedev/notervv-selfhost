@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "target": "ES2022",
+    "module": "NodeNext",
+    "skipLibCheck": true
+  },
+  "include": ["client/*.ts", ".railway/railway.ts"]
+}
