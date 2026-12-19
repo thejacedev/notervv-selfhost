@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync,
   readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { allowed, MAX_FILE } from './sync.ts';
+import { allowed, MAX_FILE, syncable, TOO_LARGE, UNSAFE_NAME } from './sync.ts';
 
 export const sha256 = data => createHash('sha256').update(data).digest('hex');
 export const deviceToken = () => 'nd1_' + randomBytes(32).toString('hex');
@@ -67,18 +67,22 @@ export function diskFolder(directory, stateDir = join(process.env.XDG_STATE_HOME
       atomic(state, JSON.stringify(pin));
     },
     async list() {
-      const hashes = new Map();
+      const files = new Map();
+      const skipped = new Map();
       function walk(dir, prefix) {
         for (const entry of readdirSync(dir, { withFileTypes: true })) {
           if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
           const path = prefix + entry.name;
           if (entry.isSymbolicLink()) throw new Error('Symlink in vault: ' + path);
           if (entry.isDirectory()) walk(join(dir, entry.name), path + '/');
-          else if (allowed(path)) hashes.set(path, sha256(read(path)));
+          else if (!syncable(path)) continue;
+          else if (!allowed(path)) skipped.set(path, UNSAFE_NAME);
+          else if (lstatSync(join(dir, entry.name)).size > MAX_FILE) skipped.set(path, TOO_LARGE);
+          else files.set(path, sha256(read(path)));
         }
       }
       walk(root, '');
-      return hashes;
+      return { files, skipped };
     },
     async apply(path, expected, bytes) {
       const target = resolveFile(path);

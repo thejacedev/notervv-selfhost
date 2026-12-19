@@ -10,7 +10,11 @@ export function settings(env) {
   if (!hashes.every(isId)) throw new Error('Set DEVICE_HASHES to comma-separated device SHA-256 hashes.');
   const quota = Number(env.MAX_STORAGE_BYTES || 750_000_000);
   if (!Number.isSafeInteger(quota) || quota <= 0) throw new Error('Invalid MAX_STORAGE_BYTES');
-  return { hashes, quota };
+  const days = Number(env.HISTORY_DAYS || 30);
+  const revisions = Number(env.HISTORY_REVISIONS || 20);
+  if (!Number.isSafeInteger(days) || days < 0) throw new Error('Invalid HISTORY_DAYS');
+  if (!Number.isSafeInteger(revisions) || revisions < 1) throw new Error('Invalid HISTORY_REVISIONS');
+  return { hashes, quota, history: { days, revisions } };
 }
 
 async function body(req, type, max) {
@@ -35,12 +39,12 @@ function number(value) {
   return Number(value);
 }
 
-export function createService({ filename, hashes, quota }) {
-  const store = openStore(filename, quota);
+export function createService({ filename, hashes, quota, history }) {
+  const store = openStore(filename, quota, history);
   const credentials = hashes.map(h => Buffer.from(h, 'hex'));
   let active = 0;
   const sweep = () => {
-    try { store.sweep(); } catch { console.error('Could not expire staged uploads'); }
+    try { store.sweep(); } catch { console.error('Could not expire staged uploads or old history'); }
   };
   sweep();
   const timer = setInterval(sweep, 3_600_000).unref();

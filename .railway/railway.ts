@@ -10,6 +10,8 @@ export default defineRailway(ctx => {
       DEVICE_HASHES: ctx.shared.DEVICE_HASHES,
       DATA_DIR: '/data',
       MAX_STORAGE_BYTES: '750000000',
+      HISTORY_DAYS: '30',
+      HISTORY_REVISIONS: '20',
     },
     volumeMounts: { '/data': { ...data, backupSchedules: ['DAILY'] } },
   });

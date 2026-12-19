@@ -5,6 +5,8 @@ services:
     environment:
       DEVICE_HASHES: ${DEVICE_HASHES:?Set DEVICE_HASHES first}
       MAX_STORAGE_BYTES: ${MAX_STORAGE_BYTES:-750000000}
+      HISTORY_DAYS: ${HISTORY_DAYS:-30}
+      HISTORY_REVISIONS: ${HISTORY_REVISIONS:-20}
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

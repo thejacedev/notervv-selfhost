@@ -11,26 +11,39 @@ export interface Platform {
 export type Pin = { vault: string; head: string; revision: number; parent: string | null; fingerprint?: string };
 type Entry = { hash: string; object: string };
 type Tree = Map<string, Entry>;
+/** Files that sync (path -> SHA-256), and files of a syncing kind left out, with the reason. */
+export type Listing = { files: Map<string, string>; skipped: Map<string, string> };
 export interface Folder {
-  list(): Promise<Map<string, string>>; // sorted or unsorted path -> SHA-256
+  list(): Promise<Listing>;
   read(path: string): Promise<Uint8Array>;
   // Atomically replace a file, or move it to trash. Abort on intervening edits.
   apply(path: string, expected: string | undefined, bytes: Uint8Array | null): Promise<void>;
   save(pin: Pin): Promise<void>;
 }
 export type Config = { url: string; token: string; key: string };
-export type Outcome = { pushed: number; pulled: number; deleted: number; conflicts: number; revision: number };
+export type Outcome = { pushed: number; pulled: number; deleted: number; conflicts: number; revision: number;
+  /** One line per file that was left out. */
+  skipped: string[] };
 export const MAX_FILE = 32 * 1024 * 1024;
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const decode = (data: Uint8Array) => new TextDecoder().decode(data);
 const hex = (s: unknown): s is string => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 const magic = utf8('NVS1');
 
+// One rule on every device: a name Windows cannot hold is never sent, so it
+// can never stop a Windows device's sync.
+export const UNSAFE_NAME = 'its name has a character that Windows can\'t use (< > : " | ? * or a control character), ' +
+  'or ends in a space or dot, or is a reserved name. Rename it to sync it.';
+export const TOO_LARGE = 'it is larger than 32 MiB.';
+/** Whether a file is of a kind that syncs, whatever its name. */
+export const syncable = (path: string) =>
+  /\.(md|markdown|txt|canvas|drawing|base|json|csv|css|ya?ml|png|jpe?g|gif|svg|webp|bmp|avif|pdf|mp3|wav|m4a|ogg|flac|mp4|mov|mkv|webm)$/i.test(path);
+
 export function allowed(path: string): boolean {
-  return typeof path === 'string' && path.length <= 4096 && !/[\\:\x00-\x1f]/.test(path) &&
+  return typeof path === 'string' && path.length <= 4096 && !/[\\:<>"|?*\x00-\x1f]/.test(path) &&
     path.split('/').every(s => s && !s.startsWith('.') && !/[ .]$/.test(s) &&
       !/^(node_modules|con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(s)) &&
-    /\.(md|markdown|txt|canvas|drawing|base|json|csv|css|ya?ml|png|jpe?g|gif|svg|webp|bmp|avif|pdf|mp3|wav|m4a|ogg|flac|mp4|mov|mkv|webm)$/i.test(path);
+    syncable(path);
 }
 
 function checkNames(names: Iterable<string>) {
@@ -66,6 +79,8 @@ function checkPin(pin: Pin, vault: string) {
 }
 
 class Stale extends Error {}
+/** The server has no such vault, revision or object. An old revision may have been removed with old history. */
+class Missing extends Error {}
 
 export async function connect(api: Platform, config: Config) {
   const { key, token } = config;
@@ -83,7 +98,7 @@ export async function connect(api: Platform, config: Config) {
       const res = await api.request(root + path, method, headers, body, controller.signal);
       const data = new Uint8Array(await res.arrayBuffer());
       if (res.status === 401) throw new Error('Device token refused. Check the token or contact the server owner.');
-      if (res.status === 404) throw new Error('Vault, revision or file missing. Check your key and server.');
+      if (res.status === 404) throw new Missing('Vault, revision or file missing. Check your key and server.');
       if (res.status === 409 && method === 'POST') throw new Stale('Another device pushed. Sync again.');
       if (res.status === 507) throw new Error('The server storage limit was reached.');
       if (res.status < 200 || res.status >= 300) throw new Error('Sync server returned HTTP ' + res.status);
@@ -129,16 +144,17 @@ export async function connect(api: Platform, config: Config) {
     const files: Tree = new Map();
     if (!Array.isArray(rows)) throw new Error('Invalid vault manifest.');
     for (const row of rows) {
-      if (!Array.isArray(row) || row.length !== 3 || !allowed(row[0]) || files.has(row[0]) ||
+      if (!Array.isArray(row) || row.length !== 3 || typeof row[0] !== 'string' || files.has(row[0]) ||
           !hex(row[1]) || !hex(row[2])) throw new Error('Invalid vault entry.');
       files.set(row[0], { hash: row[1], object: row[2] });
     }
-    checkNames(files.keys());
+    // A name this device does not sync stays on the server untouched.
+    checkNames([...files.keys()].filter(allowed));
     return files;
   }
 
   async function publish(files: Tree, base: Pin | null) {
-    checkNames(files.keys());
+    checkNames([...files.keys()].filter(allowed));
     const rows = [...files].map(([name, file]) => [name, file.hash, file.object]);
     const objects = [...new Set(rows.map(row => row[2]))];
     if (objects.length > 100_000) throw new Error('Vault exceeds the per-revision object limit.');
@@ -165,17 +181,24 @@ export async function connect(api: Platform, config: Config) {
         (current.revision === pin.revision + 1 && current.parent !== pin.head))) {
       throw new Error('Server history has changed or gone backwards. Sync stopped.');
     }
-    const local = await folder.list();
+    const { files: local, skipped } = await folder.list();
+    const notes = [...skipped].map(([path, why]) => path + ' was not synced: ' + why);
     if (pin && pin.head === current.head && pin.revision === current.revision &&
         pin.parent === current.parent && pin.fingerprint === await fingerprint(local)) {
-      return { revision: current.revision, pushed: 0, pulled: 0, deleted: 0, conflicts: 0 };
+      return { revision: current.revision, pushed: 0, pulled: 0, deleted: 0, conflicts: 0, skipped: notes };
     }
     const remote = await tree(current);
-    const base = !pin ? new Map<string, Entry>() : pin.head === current.head ? remote : await tree(pin);
-    const names = new Set([...local.keys(), ...remote.keys()]);
+    // The server keeps only recent history. Without the last synced revision
+    // nothing counts as deleted: files merge as on a first sync, with copies.
+    const base = !pin ? new Map<string, Entry>() : pin.head === current.head ? remote :
+      await tree(pin).catch(e => { if (e instanceof Missing) return new Map<string, Entry>(); throw e; });
+    // Files this device leaves out, and names on the server it cannot hold,
+    // stay as they are on both sides and are not in the pin.
+    const held = new Set([...skipped.keys(), ...[...remote.keys()].filter(path => !allowed(path))]);
+    const names = new Set([...local.keys(), ...remote.keys()].filter(path => !held.has(path)));
     checkNames(names);
     const next = new Map(remote);
-    const result = { revision: current.revision, pushed: 0, pulled: 0, deleted: 0, conflicts: 0 };
+    const result = { revision: current.revision, pushed: 0, pulled: 0, deleted: 0, conflicts: 0, skipped: notes };
     const copies: string[] = [];
     async function upload(src: string, dest: string, hash: string) {
       const bytes = await folder.read(src);
@@ -217,6 +240,7 @@ export async function connect(api: Platform, config: Config) {
     const updated = result.pushed || result.deleted ? await publish(next, current) : current;
     result.revision = updated.revision;
     for (const path of new Set([...copies, ...next.keys(), ...local.keys()])) {
+      if (held.has(path)) continue;
       const file = next.get(path);
       const here = local.get(path);
       if (file?.hash === here) continue;
@@ -226,7 +250,7 @@ export async function connect(api: Platform, config: Config) {
     }
     await folder.save({
       vault, head: updated.head, revision: updated.revision, parent: updated.parent,
-      fingerprint: await fingerprint(new Map([...next].map(([name, file]) => [name, file.hash]))),
+      fingerprint: await fingerprint(new Map([...next].filter(([name]) => !held.has(name)).map(([name, file]) => [name, file.hash]))),
     });
     return result;
   }
@@ -243,8 +267,13 @@ export async function connect(api: Platform, config: Config) {
     async checkout(revision: number, folder: Folder) {
       if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('Invalid revision.');
       const files = await tree(await getPin('commits/' + revision));
-      for (const [path, entry] of files) await folder.apply(path, undefined, await download(path, entry));
-      return files.size;
+      let count = 0;
+      for (const [path, entry] of files) {
+        if (!allowed(path)) continue;
+        await folder.apply(path, undefined, await download(path, entry));
+        count++;
+      }
+      return count;
     },
     async sync(folder: Folder, pin: Pin | null, allowEmpty = false) {
       for (let attempt = 0; ; attempt++) {
