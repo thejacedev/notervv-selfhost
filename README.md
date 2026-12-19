@@ -1,12 +1,14 @@
 # Notervv SelfHost
 
-One person, any number of vaults and devices. Run one small HTTP service with a persistent SQLite volume. The Noteriv phone client and the folder CLI encrypt files and their paths locally. Devices exchange snapshots, upload only changed files, retain history and keep both versions of conflicting edits.
+One person, any number of vaults and devices. Run one small HTTP service with a persistent SQLite volume. The Noteriv desktop and phone apps and the optional folder CLI encrypt files and their paths locally. Devices exchange snapshots, upload only changed files, retain history and keep both versions of conflicting edits.
 
 **Save each vault key in a password manager before syncing.** Neither the server nor the device token can recover it. Protect the original files on each device separately.
 
 ## 1. Give each device a token
 
-Use Node 24, or Node 22.18+ on the 22.x line. From this repo on a trusted computer, run once per phone or computer.
+On desktop, open a vault and go to **Settings → Sync → Notervv SelfHost → Connect**. Choose **Generate token**, save the token privately, then choose **Copy hash** for Railway. On an already connected desktop, choose **New device token** to set up a phone or another computer. Set up a separate token per device.
+
+If you prefer the CLI, run the following on a trusted computer using Node 24 or Node 22.18+ on the 22.x line.
 
 ```sh
 node client/cli.mjs device
@@ -63,9 +65,18 @@ Use a build of Noteriv that includes **Settings → Notervv SelfHost**. The inte
 - **More vaults** — Repeat with a fresh key for each. Local names may differ across phones. **Show vault key** on a connected phone lets you enroll another one.
 - **Sync timing** — The app checks linked vaults on launch and once a minute while open, one at a time. Use **Sync now** to see the current revision, transfer counts and any conflicts or errors. Offline edits remain local until a successful sync. Leave the app open for large transfers.
 
-## 4. Sync a desktop folder or recover history
+## 4. Connect the desktop app
 
-Run the CLI on the computer that owns the folder. The desktop app can open it as an ordinary vault. Keep any other provider that could publish readable copies disabled. The CLI runs once per invocation. Use a local scheduler for periodic runs.
+Open a separate local folder for each vault. Remove the Git remote and set the additional provider to None for this vault. Open **Settings → Sync → Notervv SelfHost → Connect**, then enter the HTTPS address and this computer’s device token.
+
+- To join a phone vault, use **Show vault key** on your phone, enter that key on desktop and select **Join vault and sync**. Starting with an empty folder downloads the vault. Existing files are merged.
+- To create a vault, select **Generate a key for a new vault**, save the key and choose **Create vault and sync**. Confirm the folder and server. Other devices join using this vault key and their own device tokens.
+- **Sync now** runs immediately. **Sync schedule** controls automatic runs. If the system credential store is unavailable, the desktop app warns you that credentials will need to be re-entered after restarting.
+- Open **Version history → Recover copy…** and select a location outside your vaults. Copy any files you want from the recovered revision into the active vault and sync.
+
+## Optional folder CLI
+
+Use the CLI for separate folders on machines without the desktop app. Avoid running two sync clients on the same folder. The CLI runs once per invocation.
 
 In a private Bash session, use the following commands to join a vault created on the phone. The two prompts hide input and keep secrets out of shell history.
 
